@@ -1,5 +1,7 @@
 import {readFile,writeFile,mkdir,copyFile} from 'node:fs/promises';
 import {buildSeoPages,optimizeHome} from './seo-pages.mjs';
+import {prepareCms} from './cms-content.mjs';
+import {cmsFrontAdapter} from './cms-front-adapter.mjs';
 await mkdir('dist/server',{recursive:true});await mkdir('dist/.openai',{recursive:true});
 let server=await readFile('worker/index.js','utf8');let ui=await readFile('worker/ui.html','utf8');
 ui=ui.replace('/* ACCESS_HELPERS */',await readFile('worker/access-ui.js','utf8'));
@@ -9,14 +11,18 @@ ui=ui.replace('/* PDF_MAIL_HELPERS */',await readFile('worker/pdf-mail-ui.js','u
 ui=ui.replace('/* MAP_HELPERS */',await readFile('worker/maps.js','utf8'));
 ui=ui.replace('</style>',await readFile('worker/maps.css','utf8')+'</style>');
 ui=ui.replace('</style>',await readFile('worker/app-responsive.css','utf8')+'</style>');
+ui=ui.replace('</script>',"const cmsOriginalLayout=layout;layout=function(){cmsOriginalLayout();if(me?.role==='administrator'){const link=document.createElement('a');link.href='/cms';link.className='site-home-link';link.textContent='Redigér hjemmeside';document.querySelector('.topactions')?.prepend(link)}};\n</script>");
 server=server.replace("import { html } from './ui.js';",'const html = '+JSON.stringify(ui)+';');
 let frontTemplate=await readFile('worker/front.html','utf8');
+frontTemplate=cmsFrontAdapter(frontTemplate);
 frontTemplate=frontTemplate.replace('</style>',await readFile('worker/seo.css','utf8')+'</style>');
 const heroPoster=frontTemplate.match(/id="heroVideo"[^>]*poster="([^"]+)"/)?.[1];
 if(heroPoster)frontTemplate=frontTemplate.replace('</head>','<link rel="preload" as="image" fetchpriority="high" href="'+heroPoster+'"></head>');
 function responsiveImages(document){return document.replace(/<img\b[^>]*>/g,tag=>{if(tag.includes('srcset='))return tag;const src=tag.match(/src="([^"]+)"/)?.[1],dimensions=src?.match(/\/v1\/fill\/w_(\d+),h_(\d+),/);if(!dimensions)return tag;const width=Number(dimensions[1]),height=Number(dimensions[2]);const variants=[360,640,900,width].filter((v,i,a)=>v<=width&&a.indexOf(v)===i).sort((a,b)=>a-b);return tag.replace('>', ' srcset="'+variants.map(w=>src.replace('/w_'+width+',h_'+height+',','/w_'+w+',h_'+Math.round(height*w/width)+',')+' '+w+'w').join(', ')+'" sizes="(max-width:760px) calc(100vw - 40px), (max-width:1024px) 80vw, 45vw" decoding="async">')})}
 const front=responsiveImages(optimizeHome(frontTemplate)),seoDocuments=Object.fromEntries(Object.entries(buildSeoPages(frontTemplate)).map(([path,doc])=>[path,responsiveImages(doc)]));
 server='const seoDocuments = '+JSON.stringify(seoDocuments)+';\nconst frontHtml = '+JSON.stringify(front)+';\n'+server;
+const cmsContent=prepareCms({'/':front,...seoDocuments});
+server='const cmsContent='+JSON.stringify(cmsContent)+';\nconst cmsHtml='+JSON.stringify(await readFile('worker/cms.html','utf8'))+';\n'+await readFile('worker/cms.js','utf8')+'\n'+server;
 const logo=await readFile('worker/assets/korsbjerg-gardening-logo.png');
 server='const logoBase64 = '+JSON.stringify(logo.toString('base64'))+';\n'+server;
 let library=await readFile('worker/vendor/pdf-lib.esm.min.js','utf8');

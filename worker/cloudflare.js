@@ -12,7 +12,7 @@ export default {async fetch(request,env={},ctx){
  if(url.pathname==='/api'||url.pathname.startsWith('/api/')){
   return Response.json({error:'App APIs are available only through the authenticated portal.'},{status:404,headers:{'Cache-Control':'no-store','X-Robots-Tag':'noindex, nofollow'}});
  }
- const portalRoute=url.pathname==='/app'||url.pathname.startsWith('/app/')||url.pathname==='/kontor'||url.pathname.startsWith('/kontor/');
+ const portalRoute=url.pathname==='/cms'||url.pathname.startsWith('/cms/')||url.pathname==='/app'||url.pathname.startsWith('/app/')||url.pathname==='/kontor'||url.pathname.startsWith('/kontor/');
  if(portalRoute){
   if(!['GET','HEAD'].includes(request.method))return new Response('Method not allowed',{status:405,headers:{Allow:'GET, HEAD','Cache-Control':'no-store'}});
   let portal;try{portal=new URL(env.PORTAL_ORIGIN||defaultPortal);if(portal.protocol!=='https:'||portal.username||portal.password||portal.origin===url.origin)throw Error('Invalid portal origin')}catch{return new Response('The protected portal address is not configured correctly.',{status:503,headers:{'Cache-Control':'no-store'}})}

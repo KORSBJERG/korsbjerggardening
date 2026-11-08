@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {fixture} from './portal-test-support.mjs';
+const f=await fixture(),a=f.owner;
+const customer=f.addUser('customer','customer'),staff=f.addUser('staff','anton');await customer.login();await staff.login();
+assert.equal((await customer.call('/cms')).status,403);assert.equal((await staff.call('/api/cms')).status,403);assert.equal((await f.client('').call('/cms')).status,302);
+const cmsPage=await(await a.call('/cms')).text();new Function(cmsPage.match(/<script>([\s\S]*?)<\/script>/)[1]);assert(cmsPage.includes('sandbox="allow-same-origin"'));assert(cmsPage.includes('Direct')===false);
+let response=await a.call('/api/cms'),state=await response.json();assert.equal(state.pages.length,7);assert.equal(state.version,0);
+const home=state.pages.find(p=>p.path==='/'),headline=home.fields.find(f=>f.label.startsWith('H1')),img=home.fields.find(f=>f.kind==='image'&&f.attr==='src'),seo=home.fields.find(f=>f.label==='SEO · Sidetitel'),link=home.fields.find(f=>f.kind==='link');assert(headline&&img&&seo&&link);
+let overrides={'/':{[headline.id]:'En helt ny have <script>alert(1)</script>',[seo.id]:'Nyt havetitel | Korsbjerg'}};
+assert.equal((await a.call('/api/cms/draft','POST',{version:0,overrides},{'x-csrf-token':'forged'})).status,403);
+assert.equal((await a.call('/api/cms/draft','POST',{version:0,overrides:{'/':{[link.id]:'javascript:alert(1)'}}})).status,400);
+assert.equal((await a.call('/api/cms/draft','POST',{version:0,overrides:{'/':{[img.id]:'data:image/svg+xml,<svg/>'}}})).status,400);
+response=await a.call('/api/cms/draft','POST',{version:0,overrides});assert.equal(response.status,200);state=await response.json();assert.equal(state.version,1);const original=await(await a.call('/')).text();assert(!original.includes('En helt ny have'));
+const preview=await(await a.call('/api/cms/preview?page=%2F')).text();assert(preview.includes('En helt ny have &lt;script&gt;alert(1)&lt;/script&gt;'));assert(!preview.includes('<script'));assert(!preview.includes('onclick='));
+assert.equal((await a.call('/api/cms/publish','POST',{version:1})).status,409);assert.equal((await a.call('/api/cms/draft','POST',{version:0,overrides})).status,409);
+state=await(await a.call('/api/cms/review','POST',{version:1})).json();let token=state.data.review.token;
+state=await(await a.call('/api/cms/publish','POST',{version:state.version,reviewToken:token})).json();assert.equal(state.data.publishedBy,'Peter Korsbjerg');assert.equal(state.data.history[0].action,'Publiceret');
+const live=await(await f.worker.fetch(new Request('https://example.test/'),f.env)).text();assert(live.includes('En helt ny have &lt;script&gt;alert(1)&lt;/script&gt;'));assert(live.includes('<title>Nyt havetitel | Korsbjerg</title>'));assert(!live.includes('data-cms-'));assert(live.includes('<script>'));
+const savedRevision=state.data.history.find(h=>h.action==='Kladde gemt').id;assert(state.data.history.some(h=>h.id==='original'));
+overrides={'/':{[headline.id]:'Anden kladde'}};state=await(await a.call('/api/cms/draft','POST',{version:state.version,overrides})).json();assert.equal((await a.call('/api/cms/publish','POST',{version:state.version,reviewToken:token})).status,409);
+state=await(await a.call('/api/cms/restore','POST',{version:state.version,id:savedRevision})).json();assert(state.data.draft['/'][headline.id].startsWith('En helt ny'));assert(state.data.live['/'][headline.id].startsWith('En helt ny'));
+// Upload only genuine supported image signatures; drafts are private until publication.
+const binaries=new Map(),realBucket=f.env.BUCKET;f.env.BUCKET={async put(key,value){if(value instanceof Uint8Array){binaries.set(key,value);return {etag:'binary'}}return realBucket.put(key,value)},async get(key){return binaries.has(key)?{body:binaries.get(key)}:realBucket.get(key)}};
+const upload=bytes=>f.worker.fetch(new Request('https://example.test/api/cms/upload',{method:'POST',headers:{origin:'https://example.test','oai-authenticated-user-id':a.id,'oai-authenticated-user-email':a.email,cookie:a.cookie,'x-csrf-token':a.csrf,'content-type':'image/png','x-file-name':'test.png'},body:bytes}),f.env);
+assert.equal((await upload(new TextEncoder().encode('<svg onload=alert(1)>'))).status,415);
+response=await upload(new Uint8Array([137,80,78,71,13,10,26,10,0]));assert.equal(response.status,200);state=await response.json();const src=state.src;assert(src.startsWith('/cms-media/'));assert.equal((await f.worker.fetch(new Request('https://example.test'+src),f.env)).status,401);assert.equal((await customer.call(src)).status,403);assert.equal((await a.call(src)).status,200);
+overrides={...state.data.draft,'/':{...state.data.draft['/'],[img.id]:src}};state=await(await a.call('/api/cms/draft','POST',{version:state.version,overrides})).json();state=await(await a.call('/api/cms/review','POST',{version:state.version})).json();state=await(await a.call('/api/cms/publish','POST',{version:state.version,reviewToken:state.data.review.token})).json();
+assert.equal((await f.worker.fetch(new Request('https://example.test'+src),f.env)).status,200);const imageHtml=await(await a.call('/')).text();assert(imageHtml.includes('src="'+src+'"'));assert(!imageHtml.match(new RegExp('src="'+src+'"[^>]*srcset=')));
+// Both administrators share the same optimistic-lock state; a stale session cannot overwrite it.
+const second=f.addUser('second','administrator',[],{canOperate:true});await second.login();const shared=await(await second.call('/api/cms')).json();assert.equal(shared.version,state.version);assert.equal(shared.data.publishedAt,state.data.publishedAt);
+assert.equal((await second.call('/api/cms/draft','POST',{version:shared.version-1,overrides:{}})).status,409);
+assert.equal((await customer.call('/api/cms/review','POST',{version:state.version})).status,403);
+assert.equal((await a.call('/api/cms/draft','POST',{version:state.version,overrides:{}},{origin:'https://evil.test'})).status,403);
+console.log('PASS: CMS admin-only; 7 page schemas; CSRF/origin; draft/live separation; safe text and links; script-free preview; review before publish; immutable history and restore-to-draft; stale writes rejected; image signature checks; private draft media/public published media; correct shared state for two admins.');
