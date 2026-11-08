@@ -2,6 +2,13 @@
 // own identity integration while the existing private deployment is in use.
 const externalLogin=env=>env.PORTAL_AUTH_MODE==='microsoft';
 const guid=v=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v);
+function microsoftAdmins(env){
+ const admins=guid(env.MS_ADMIN_OBJECT_ID)?[{objectId:env.MS_ADMIN_OBJECT_ID.toLowerCase(),email:(env.MS_ADMIN_EMAIL||'anton@korsbjerg.dk').toLowerCase(),name:'Anton Korsbjerg'}]:[];
+ let extra=[];try{extra=JSON.parse(env.MS_ADDITIONAL_ADMINS||'[]')}catch{fail('Microsoft-administratorlisten er ugyldig.',503)}
+ if(!Array.isArray(extra)||extra.length>20||extra.some(a=>!a||!guid(a.objectId)||typeof a.email!=='string'||!emailPattern.test(a.email)||typeof a.name!=='string'||!a.name.trim()))fail('Microsoft-administratorlisten er ugyldig.',503);
+ for(const a of extra)if(!admins.some(x=>x.objectId===a.objectId.toLowerCase()))admins.push({objectId:a.objectId.toLowerCase(),email:a.email.toLowerCase(),name:a.name.trim().slice(0,120)});
+ return admins;
+}
 function entraReady(env){return !!(guid(env.MS_TENANT_ID)&&guid(env.MS_CLIENT_ID)&&guid(env.MS_ADMIN_OBJECT_ID)&&(env.MS_CLIENT_SECRET||env.MS_CLIENT_PRIVATE_KEY&&/^[A-Za-z0-9_-]{43}$/.test(env.MS_CLIENT_CERT_SHA256||'')))}
 async function microsoftClientCredential(env){
  if(env.MS_CLIENT_PRIVATE_KEY){
@@ -29,7 +36,7 @@ async function externalPrincipal(request,env){
  const u=await query(env,'SELECT * FROM portal_users WHERE id=?',row.user_id).first();
  if(!u||!u.active)fail('Din adgang er spærret.',403);
  if(row.last_seen+(u.role==='customer'?86400000:1800000)<=now())fail('Dit login er udløbet. Log ind igen.',401);
- if(u.role!=='customer'&&u.id!=='microsoft_'+env.MS_TENANT_ID?.toLowerCase()+'_'+env.MS_ADMIN_OBJECT_ID?.toLowerCase())fail('Administratorens Microsoft-adgang er ændret.',403);
+ if(u.role!=='customer'&&!microsoftAdmins(env).some(a=>u.id==='microsoft_'+env.MS_TENANT_ID?.toLowerCase()+'_'+a.objectId))fail('Administratorens Microsoft-adgang er ændret.',403);
  await query(env,'UPDATE portal_login_sessions SET last_seen=? WHERE token_hash=?',now(),row.token_hash).run();
  return u;
 }
@@ -52,7 +59,7 @@ async function verifyMicrosoftToken(token,env,nonce,keySet){
  const tenant=env.MS_TENANT_ID.toLowerCase();
  if(!microsoftKeys.has(tenant))microsoftKeys.set(tenant,PortalJOSE.createRemoteJWKSet(new URL('https://login.microsoftonline.com/'+tenant+'/discovery/v2.0/keys')));
  const {payload}=await PortalJOSE.jwtVerify(token,keySet||microsoftKeys.get(tenant),{issuer:'https://login.microsoftonline.com/'+tenant+'/v2.0',audience:env.MS_CLIENT_ID,algorithms:['RS256'],requiredClaims:['exp','iat','sub','nonce','tid','oid'],clockTolerance:30,maxTokenAge:'10m'});
- if(payload.nonce!==nonce||payload.tid?.toLowerCase()!==tenant||payload.oid?.toLowerCase()!==env.MS_ADMIN_OBJECT_ID.toLowerCase())fail('Denne Microsoft-konto har ikke administratoradgang.',403);
+ if(payload.nonce!==nonce||payload.tid?.toLowerCase()!==tenant||!microsoftAdmins(env).some(a=>a.objectId===payload.oid?.toLowerCase()))fail('Denne Microsoft-konto har ikke administratoradgang.',403);
  return payload;
 }
 async function authEmail(env,to,subject,text,id){return transactionalMail(env,{to,subject,text,idempotencyKey:'portal/'+id})}
@@ -97,7 +104,8 @@ async function handleExternalAuth(request,env){
   const response=await fetch('https://login.microsoftonline.com/'+env.MS_TENANT_ID+'/oauth2/v2.0/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:env.MS_CLIENT_ID,...await microsoftClientCredential(env),grant_type:'authorization_code',code,code_verifier:data.verifier,redirect_uri:origin+'/auth/microsoft/callback'}),signal:AbortSignal.timeout(15000)});
   const tokens=await response.json();if(!response.ok||!tokens.id_token)fail('Microsoft kunne ikke bekræfte login. Start igen.',403);
   const claims=await verifyMicrosoftToken(tokens.id_token,env,data.nonce),id='microsoft_'+claims.tid.toLowerCase()+'_'+claims.oid.toLowerCase();
-  await query(env,"INSERT OR IGNORE INTO portal_users(id,email,name,role,can_operate,active,gardens,created_at,updated_at) VALUES (?,?,?,'administrator',1,1,'[]',?,?)",id,(env.MS_ADMIN_EMAIL||'anton@korsbjerg.dk').toLowerCase(),'Anton Korsbjerg',now(),now()).run();
+  const admin=microsoftAdmins(env).find(a=>a.objectId===claims.oid.toLowerCase());
+  await query(env,"INSERT OR IGNORE INTO portal_users(id,email,name,role,can_operate,active,gardens,created_at,updated_at) VALUES (?,?,?,'administrator',1,1,'[]',?,?)",id,admin.email,admin.name,now(),now()).run();
   const u=await query(env,'SELECT * FROM portal_users WHERE id=?',id).first();if(!u.active)fail('Din adgang er spærret.',403);
   await audit(env,u,'login.microsoft',id);const headers=new Headers({Location:'/kontor','Cache-Control':'no-store','Referrer-Policy':'no-referrer'});headers.append('Set-Cookie',await establishLogin(env,u));headers.append('Set-Cookie',oauthCookie('',0));
   return new Response(null,{status:302,headers});

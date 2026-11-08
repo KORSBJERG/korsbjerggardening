@@ -1,6 +1,10 @@
 # Microsoft 365 og kundeinvitationer
 
-Implementeret: Anton logger ind med Microsoft 365. Kunder opretter deres konto fra en mailinvitation og bruger derefter engangslinks til login. Ingen kundeadgangskoder opbevares. **Integrationen er ikke aktiveret i produktion endnu.**
+Implementeret: Administratorer logger ind med Microsoft 365. Kunder opretter deres konto fra en mailinvitation og bruger derefter engangslinks til login. Ingen kundeadgangskoder opbevares. Microsoft-login og SMTP2GO er aktiveret på den selvstændige Cloudflare-portal; Antons login og levering af testmail blev bekræftet 7. november 2026.
+
+Ekstra administratorer sættes i Cloudflares runtime-variabel `MS_ADDITIONAL_ADMINS`: en JSON-liste med `objectId`, `email` og `name` for hver godkendt konto. Brug brugerens uforanderlige Entra Object ID fra samme tenant, aldrig appens Object ID. Den eksisterende `MS_ADMIN_OBJECT_ID` for Anton bevares. Både login og aktive sessioner kontrollerer listen; fjernes en konto, afvises dens efterfølgende requests. Mail og navn tages fra konfigurationen, ikke fra ubekræftede felter i loginformularen.
+
+Det nuværende Microsoft-login-certifikat skal fornyes inden 7. maj 2027.
 
 Den aktuelle Sites-portal bruger fortsat Sites-login. Microsoft-flowet er beregnet til den selvstændige Cloudflare Worker, hvor appen kan være offentligt tilgængelig med sin egen loginbeskyttelse. Sites' private adgang ændres ikke. Standardfilen `wrangler.jsonc` beholder viderestillingen, indtil opsætning og dataflytning er klar. Microsoft-login aktiveres med `PORTAL_AUTH_MODE=microsoft` på den selvstændige Worker; samme indstilling må ikke aktiveres på det private Sites-origin.
 

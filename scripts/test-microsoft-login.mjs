@@ -16,6 +16,11 @@ const credential=await microsoftClientCredential(certEnv);assert(!credential.cli
 const assertion=await PortalJOSE.jwtVerify(credential.client_assertion,certPair.publicKey,{algorithms:['PS256'],issuer:env.MS_CLIENT_ID,audience:'https://login.microsoftonline.com/'+env.MS_TENANT_ID+'/oauth2/v2.0/token'});assert.equal(assertion.payload.sub,env.MS_CLIENT_ID);assert.equal(assertion.protectedHeader['x5t#S256'],certEnv.MS_CLIENT_CERT_SHA256);assert(assertion.payload.exp-assertion.payload.iat<=300);assert.notEqual((await microsoftClientCredential(certEnv)).client_assertion,credential.client_assertion);
 await assert.rejects(()=>microsoftClientCredential({...certEnv,MS_CLIENT_CERT_SHA256:'invalid'}));
 await verifyMicrosoftToken(await jwt(claims('nonce')),env,'nonce',keySet);
+const peterId='44444444-4444-4444-8444-444444444444',additional=JSON.stringify([{objectId:peterId,email:'peter@korsbjerg.dk',name:'Peter Korsbjerg'}]);
+await verifyMicrosoftToken(await jwt({...claims('nonce'),oid:peterId}),{...env,MS_ADDITIONAL_ADMINS:additional},'nonce',keySet);
+const peterToken=await jwt({...claims('nonce'),oid:peterId});
+await assert.rejects(()=>verifyMicrosoftToken(peterToken,env,'nonce',keySet));
+await assert.rejects(()=>verifyMicrosoftToken(peterToken,{...env,MS_ADDITIONAL_ADMINS:'invalid'},'nonce',keySet));
 for(const changes of [{aud:'wrong-client'},{iss:'https://evil.test'},{tid:'wrong-tenant'},{oid:'wrong-object'},{nonce:'wrong-nonce'},{exp:1}])await assert.rejects(()=>jwt({...claims('nonce'),...changes}).then(t=>verifyMicrosoftToken(t,env,'nonce',keySet)));
 assert.equal((await f.worker.fetch(new Request('https://example.test/api/me',{headers:{'oai-authenticated-user-id':'owner','oai-authenticated-user-email':'owner@example.test'}}),env)).status,401);
 function client(){const jar=new Map();let csrf='';return {jar,async call(path,method='GET',body,extra={}){const r=await f.worker.fetch(new Request('https://example.test'+path,{method,headers:{origin:'https://example.test',cookie:[...jar].map(([k,v])=>k+'='+v).join('; '),'x-csrf-token':csrf,...(body?{'Content-Type':'application/json'}:{}),...extra},...(body?{body:JSON.stringify(body)}:{})}),env);for(const c of r.headers.getSetCookie()){for(const part of c.split(/, (?=__Host-)/)){const [kv]=part.split(';'),i=kv.indexOf('=');jar.set(kv.slice(0,i),kv.slice(i+1))}}if(path==='/api/me'&&r.ok)csrf=(await r.clone().json()).csrf;return r}}}
@@ -27,6 +32,16 @@ globalThis.fetch=async(url,options)=>{const u=String(url);if(u.endsWith('/oauth2
 try{
  const callback=await admin.call('/auth/microsoft/callback?state='+state+'&code=mock');assert.equal(callback.status,302);assert.equal(callback.headers.get('location'),'/kontor');assert.match(callback.headers.get('set-cookie'),/HttpOnly/);assert.equal((await admin.call('/auth/microsoft/callback?state='+state+'&code=mock')).status,403);
  const me=await admin.call('/api/me');assert.equal(me.status,200);assert.equal((await me.json()).user.role,'administrator');
+ env.MS_ADDITIONAL_ADMINS=additional;
+ const peter=client(),peterStart=new URL((await peter.call('/auth/microsoft')).headers.get('location')),peterState=peterStart.searchParams.get('state');
+ const peterOAuth=JSON.parse(f.DB.sqlite.prepare("SELECT payload FROM portal_auth_tokens WHERE kind='oauth' AND used_at IS NULL").get().payload);
+ globalThis.fetch=async(url,options)=>String(url).endsWith('/oauth2/v2.0/token')?Response.json({id_token:await jwt({...claims(peterOAuth.nonce),oid:peterId,email:'untrusted@example.test',name:'Untrusted name'})}):realFetch(url,options);
+ assert.equal((await peter.call('/auth/microsoft/callback?state='+peterState+'&code=peter')).status,302);
+ const peterMe=await(await peter.call('/api/me')).json();assert.equal(peterMe.user.email,'peter@korsbjerg.dk');assert.equal(peterMe.user.role,'administrator');
+ assert.equal((await peter.call('/api/access')).status,200);
+ env.MS_ADDITIONAL_ADMINS='[]';assert.equal((await peter.call('/api/me')).status,403);assert.equal((await admin.call('/api/me')).status,200);
+ env.MS_ADDITIONAL_ADMINS=additional;
+ globalThis.fetch=async(url,options)=>{if(String(url)==='https://api.resend.com/emails'){mails.push(JSON.parse(options.body));return Response.json({id:'mock-'+mails.length})}throw Error('Unexpected external request')};
  const body={name:'Customer A',email:'customer@example.test',role:'customer',gardens:['g1'],delivery:'email'};
  const exported=await admin.call('/api/access/export');assert.equal(exported.status,200);assert.equal((await exported.json()).format,'korsbjerg-portal-state-v1');
  const invitation=await admin.call('/api/access/invitations','POST',body);assert.equal(invitation.status,201);const invite=await invitation.json();assert.equal(invite.sent,true);assert.deepEqual(mails.at(-1).to,['customer@example.test']);assert(mails.at(-1).text.includes(invite.url));assert(invite.url.startsWith('https://example.test/login#invite='));
